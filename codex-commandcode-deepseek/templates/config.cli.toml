@@ -1,0 +1,12 @@
+# Minimal Codex CLI config for Command Code + DeepSeek V4.1 Flash.
+# Keep top-level keys BEFORE the first [table]. Replace <USER> with your Windows user folder.
+model_provider = "command_code"
+model = "deepseek/deepseek-v4.1-flash"
+model_catalog_json = "C:/Users/<USER>/.codex/models.json"
+
+[model_providers.command_code]
+name = "Command Code"
+base_url = "https://api.commandcode.ai/provider/v1"
+env_key = "CMD_API_KEY"
+wire_api = "responses"
+requires_openai_auth = false

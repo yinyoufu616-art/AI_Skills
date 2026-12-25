@@ -1,0 +1,31 @@
+# Codex Desktop config template for Command Code + DeepSeek V4.1 Flash.
+# Backup ~/.codex/config.toml first and FULLY EXIT Codex Desktop before editing.
+# Replace <USER>, <PATH_TO_CHATGPT_EXE>, and <PATH_TO_NODE_REPL_EXE> with local paths.
+# Never put your real API key here; use the user-level environment variable CMD_API_KEY.
+
+model_provider = "command_code"
+model = "deepseek/deepseek-v4.1-flash"
+forced_login_method = "api"
+model_catalog_json = "C:/Users/<USER>/.codex/models.json"
+
+[model_providers.command_code]
+name = "Command Code"
+base_url = "https://api.commandcode.ai/provider/v1"
+env_key = "CMD_API_KEY"
+wire_api = "responses"
+requires_openai_auth = false
+
+# Desktop auto-injects node_repl-based namespaces with duplicate tool names
+# (js / js_reset / js_add_node_module_dir). Do NOT try to disable node_repl:
+# Desktop rewrites that block on startup. Disable the other namespace sources.
+[mcp_servers.cua_repl]
+command = '<PATH_TO_CHATGPT_EXE>'
+enabled = false
+
+[mcp_servers.artifact_session]
+args = []
+command = '<PATH_TO_NODE_REPL_EXE>'
+enabled = false
+
+[plugins."unified-computer-use@openai-bundled"]
+enabled = false
