@@ -14,6 +14,7 @@ param(
     [string]$BundleZip = '',
     [string[]]$ExtraEvidence = @(),
     [string]$DocsRoot = 'D:\work\lens-hub\docs\field-debug',
+    [string]$MetricsFile = '',
     [string]$Title = '',
     [string]$Branch = '',
     [switch]$Force,
@@ -308,21 +309,59 @@ if (-not $DryRun) {
 $sw.Stop()
 $elapsedMs = $sw.ElapsedMilliseconds
 
-Write-Output "[Init-FieldDebug] status=$statusLabel dryRun=$($DryRun.IsPresent) elapsedMs=$elapsedMs"
-Write-Output "issueId=$issueId"
-Write-Output "dir=$issueDir"
-Write-Output "baselineFiles=$baselineCount (extracted=$baselineExtracted)"
-Write-Output "fingerprint=ip:$targetIp commit:$compCommit dllTime:$compTime"
-Write-Output "appDir=$targetAppDir | configRoot=$targetConfigRoot"
-Write-Output "sessions=total:$totalSessions retract:$retractSessions nonRetract:$($sortedRows.Count) parseErr:$sessionParseErrors"
-Write-Output "index=$indexAction ($indexPath)"
-Write-Output "debugLog=$debugLogPath"
-Write-Output "evidence=$evidenceReadmePath"
+$stdoutLines = New-Object System.Collections.Generic.List[string]
+$stdoutLines.Add("[Init-FieldDebug] status=$statusLabel dryRun=$($DryRun.IsPresent) elapsedMs=$elapsedMs")
+$stdoutLines.Add("issueId=$issueId")
+$stdoutLines.Add("dir=$issueDir")
+$stdoutLines.Add("baselineFiles=$baselineCount (extracted=$baselineExtracted)")
+$stdoutLines.Add("fingerprint=ip:$targetIp commit:$compCommit dllTime:$compTime")
+$stdoutLines.Add("appDir=$targetAppDir | configRoot=$targetConfigRoot")
+$stdoutLines.Add("sessions=total:$totalSessions retract:$retractSessions nonRetract:$($sortedRows.Count) parseErr:$sessionParseErrors")
+$stdoutLines.Add("index=$indexAction ($indexPath)")
+$stdoutLines.Add("debugLog=$debugLogPath")
+$stdoutLines.Add("evidence=$evidenceReadmePath")
 $previewCount = [Math]::Min(10, $notableRows.Count)
 for ($i = 0; $i -lt $previewCount; $i++) {
-    Write-Output $notableRows[$i]
+    $stdoutLines.Add($notableRows[$i])
 }
 if ($notableRows.Count -gt $previewCount) {
-    Write-Output "... ($($notableRows.Count - $previewCount) more rows in debug-log.md)"
+    $stdoutLines.Add("... ($($notableRows.Count - $previewCount) more rows in debug-log.md)")
 }
-Write-Output "nextAction=Read debug-log.md (not template) and analyze notable sessions."
+$stdoutLines.Add("nextAction=Read debug-log.md (not template) and analyze notable sessions.")
+
+foreach ($line in $stdoutLines) {
+    Write-Output $line
+}
+
+if (-not $DryRun) {
+    try {
+        $metricsPath = if ($MetricsFile) {
+            $MetricsFile
+        } elseif ($env:DSH_BRIDGE_FIELD_DEBUG_METRICS_FILE) {
+            $env:DSH_BRIDGE_FIELD_DEBUG_METRICS_FILE
+        } else {
+            Join-Path $HOME '.gemini\field-debug-metrics.jsonl'
+        }
+        $metricsParent = Split-Path -Parent $metricsPath
+        if ($metricsParent -and -not (Test-Path $metricsParent)) {
+            New-Item -ItemType Directory -Force -Path $metricsParent | Out-Null
+        }
+        $stdoutBytes = [System.Text.Encoding]::UTF8.GetByteCount(($stdoutLines -join "`n"))
+        $metricRow = @{
+            type               = 'scaffold'
+            ts                 = [DateTimeOffset]::UtcNow.ToString('o')
+            issueId            = $issueId
+            status             = $statusLabel
+            elapsedMs          = $elapsedMs
+            stdoutLines        = $stdoutLines.Count
+            stdoutBytes        = $stdoutBytes
+            baselineFiles      = $baselineCount
+            totalSessions      = $totalSessions
+            nonRetractSessions = $sortedRows.Count
+        }
+        $metricJson = ($jsonParser.Serialize($metricRow)) + "`n"
+        [System.IO.File]::AppendAllText($metricsPath, $metricJson, $utf8NoBom)
+    } catch {
+        # Fail-open: never break scaffolding on metrics write error
+    }
+}
