@@ -1,0 +1,62 @@
+{
+  "dsh-agy-bridge-permissions": {
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_+(?:(?:dsh-agy-bridge|dsh-bridge)_dsh|dsh)[_:].*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./bin/hook-pre-tool-use.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "dsh-agy-bridge-steer": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./bin/hook-pre-invocation.mjs",
+        "timeout": 5
+      }
+    ]
+  },
+  "dsh-agy-bridge-wait-continue": {
+    "PostToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_+(?:(?:dsh-agy-bridge|dsh-bridge)_dsh|dsh)[_:].*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./bin/hook-post-tool-use.mjs",
+            "timeout": 180
+          }
+        ]
+      }
+    ]
+  },
+  "dsh-agy-bridge-read-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "^read_file$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./bin/read-guard.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "dsh-agy-bridge-token-usage": {
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node ./bin/hook-post-invocation.mjs",
+        "timeout": 3
+      }
+    ]
+  }
+}

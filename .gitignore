@@ -1,0 +1,4 @@
+node_modules/
+.gate-logs/
+*.log
+.DS_Store

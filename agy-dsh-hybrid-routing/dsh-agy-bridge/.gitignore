@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+# package-lock.json 必须入库：CI 的 verify-ui-build / release 用 `npm ci` 做可复现安装
+
+# Build artifacts
+build/
+
+# Local captures & probes that carry session fingerprints
+build/acp-probe-raw.jsonl
+build/backup-*/
+build/*export*
+*.bak-*
+
+# Internal process work orders & launch drafts (kept locally, never published)
+docs/archive/
+promo/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log
+
+# DSH local workspace runtime state
+.dsh-context/
+.dsh-ops/
+.gate-logs/

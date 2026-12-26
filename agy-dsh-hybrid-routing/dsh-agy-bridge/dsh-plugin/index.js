@@ -1,0 +1,268 @@
+import { createProgressSink } from './lib/host-progress.mjs';
+/**
+ * @local/dsh-agy-bridge — Host-only Cordis plugin for DeepSeek Harness (DSH).
+ *
+ * Exposes a loopback HTTP + Streamable HTTP MCP server so Antigravity (AGY)
+ * can query DSH context, send notifications/asks/approvals, and prompt DSH
+ * sessions safely via `sessionController.prompt()` (never `agent.inject()`).
+ * Also registers DSH-side tools (`agy_run`, `agy_steer`, `agy_bridge_inbox`,
+ * `agy_bridge_reply`, `agy_bridge_status`) and a per-step `systemPrompt.context`
+ * digest (`interpolate: false`).
+ *
+ * Uses plain ESM + Node builtins only (zero `@deepseek-ai/*` static imports).
+ */
+import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { BridgeStore } from './lib/bridge-store.mjs';
+import { startBridgeServer } from './lib/bridge-server.mjs';
+import { SqliteDeltaLedger, isSqliteAvailable } from './lib/sqlite-ledger.mjs';
+import { registerDshBridgeTools } from './lib/dsh-tools.mjs';
+import { shutdownAll as shutdownAllJobs } from './lib/job-runtime.mjs';
+import { closeAllCliSessions } from './lib/agy-driver.mjs';
+import { closeAllAcpSessions } from './lib/acp-driver.mjs';
+import {
+  registerProgressRules,
+  resolveProgressRulesConfig,
+  shouldMountProgressRules,
+} from './lib/progress-rules/index.mjs';
+
+export const name = '@local/dsh-agy-bridge';
+export const inject = [];
+
+function sessionIdOf(context) {
+  if (typeof context !== 'object' || context === null) return '';
+  for (const holder of [context.agent, context.scope]) {
+    if (typeof holder !== 'object' || holder === null) continue;
+    const id = holder.session?.id ?? holder.id;
+    if (typeof id === 'string' && id !== '') return id;
+  }
+  return '';
+}
+
+export function apply(ctx, rawConfig = {}) {
+  const config = rawConfig && typeof rawConfig === 'object' ? rawConfig : {};
+  const auditFile =
+    config.auditFile === false
+      ? ''
+      : typeof config.auditFile === 'string' && config.auditFile
+        ? config.auditFile
+        : join(homedir(), '.dsh', 'dsh-agy-bridge-audit.jsonl');
+
+  const store = new BridgeStore({
+    auditFile,
+    // B4：DSH 终态对话实时导出（默认开启；config.dialogueExport === false 可关闭）。
+    // 归档失败在 store 内部静默吞掉，绝不影响桥接主链路。
+    dialogueExport: config.dialogueExport !== false,
+    ...(typeof config.dialogueArchiveRoot === 'string' && config.dialogueArchiveRoot.trim()
+      ? { dialogueArchiveRoot: config.dialogueArchiveRoot.trim() }
+      : {}),
+  });
+  let activeServer = null;
+  let serverError = null;
+  let disposed = false;
+
+  const logWarn = (msg) => {
+    try {
+      ctx.logger?.warn?.(`[dsh-agy-bridge] ${msg}`);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  // ── W3-C：SQLite Delta 账本（双端 agy / dsh 用量账本）──────────────────────
+  // 构造失败（原生 sqlite 缺失 / 路径不可写）只静默降级为 null，绝不阻塞插件启动；
+  // 服务端收到 null 时三条账本路由返回 available:false，其余能力完全不受影响。
+  let deltaLedger = null;
+  try {
+    if (isSqliteAvailable()) {
+      const ledgerPath =
+        typeof config.deltaLedgerPath === 'string' && config.deltaLedgerPath.trim()
+          ? config.deltaLedgerPath.trim()
+          : '';
+      deltaLedger = new SqliteDeltaLedger(ledgerPath ? { dbPath: ledgerPath } : {});
+    }
+  } catch (err) {
+    deltaLedger = null;
+    logWarn(`delta ledger unavailable: ${err?.message || err}`);
+  }
+  // 服务端配置保持原样，仅追加账本实例（不用修改 config 对象本身）。
+  const serverConfig = deltaLedger ? { ...config, deltaLedger } : config;
+
+  const serverReady = startBridgeServer(ctx, store, serverConfig)
+    .then((srv) => {
+      if (disposed) {
+        return srv.close().catch(() => {});
+      }
+      activeServer = srv;
+      return srv;
+    })
+    .catch((err) => {
+      serverError = err;
+      logWarn(`failed to start bridge server: ${err?.message || err}`);
+      return null;
+    });
+
+  ctx.effect(() => () => {
+    disposed = true;
+    closeAllCliSessions();
+    void closeAllAcpSessions().catch(() => {});
+    store.dispose();
+    // W3-C：账本连接必须随插件停用关闭；关闭失败不影响停用流程。
+    if (deltaLedger) {
+      try {
+        deltaLedger.close();
+      } catch {
+        /* 账本关闭失败不影响停用 */
+      }
+      deltaLedger = null;
+    }
+    // B4：插件停用时兜底收口共享 JobRuntime（bridge-server.close() 一般已先收口，
+    // 这里是「服务未启动/启动失败」路径的唯一清理点）。失败不影响停用流程。
+    try {
+      shutdownAllJobs({
+        reason: 'plugin_dispose',
+        ...(typeof config.jobsRoot === 'string' && config.jobsRoot.trim()
+          ? { jobsRoot: config.jobsRoot.trim() }
+          : {}),
+      });
+    } catch {
+      /* Job 收口失败不影响插件停用 */
+    }
+    if (activeServer) {
+      void activeServer.close().catch(() => {});
+    }
+  }, 'dsh-agy-bridge:lifecycle');
+
+  const progress = createProgressSink(store);
+  try {
+    ctx.on('agent/assistant-stream', progress.stream, { global: true });
+  } catch {
+    // Older hosts send assistant/chunk via session/event instead.
+  }
+
+  try {
+    ctx.on(
+      'agent/status',
+      (payload) => {
+        const sid = payload?.agent?.session?.id ?? payload?.agent?.id ?? payload?.sessionId;
+        if (typeof sid === 'string' && sid) {
+          store.noteSessionActivity(sid, payload?.status === 'running');
+        }
+      },
+      { global: true },
+    );
+  } catch {
+    /* optional event */
+  }
+
+  try {
+    ctx.on(
+      'session/event',
+      (session, event) => {
+        const sid = session?.id ?? session?.header?.id ?? event?.sessionId;
+        if (typeof sid === 'string' && sid) {
+          const running = event?.type === 'turn/start' ? true : event?.type === 'turn/end' ? false : undefined;
+          store.noteSessionActivity(sid, running);
+          progress.event(sid, event?.type, event?.data);
+        }
+      },
+      { global: true },
+    );
+  } catch {
+    /* optional event */
+  }
+
+  let liveLlm = null;
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['llm'], (llmScoped) => {
+        liveLlm = llmScoped?.llm || (typeof llmScoped?.get === 'function' ? llmScoped.get('llm') : null) || null;
+        llmScoped.effect?.(
+          () => () => {
+            liveLlm = null;
+          },
+          'dsh-agy-bridge:llm',
+        );
+      });
+    } catch {
+      /* optional host llm service */
+    }
+
+    ctx.inject(['tools'], (scoped) => {
+      const disposeTools = registerDshBridgeTools(scoped, {
+        store,
+        config,
+        getLlm: () =>
+          liveLlm ||
+          (typeof scoped?.get === 'function' ? scoped.get('llm') : null) ||
+          scoped?.llm ||
+          (typeof ctx?.get === 'function' ? ctx.get('llm') : null) ||
+          ctx?.llm ||
+          null,
+        serverInfo: () => ({
+          host: activeServer?.host || config.host || '127.0.0.1',
+          port: activeServer?.port || 0,
+          discoveryFile: activeServer?.discoveryFile || '',
+          error: serverError ? String(serverError.message || serverError) : '',
+        }),
+      });
+      scoped.effect(() => disposeTools, 'dsh-agy-bridge:tools');
+    });
+
+    if (config.injectPromptContext !== false) {
+      ctx.inject(['systemPrompt'], (scoped) => {
+        scoped.effect(() =>
+          scoped.systemPrompt.context({
+            name: 'dsh-agy-bridge:inbox',
+            order: Number.isFinite(Number(config.promptOrder)) ? Number(config.promptOrder) : 640,
+            interpolate: false,
+            text(context) {
+              try {
+                return (
+                  store.renderPromptContext(sessionIdOf(context), {
+                    includeNotifications: config.injectNotifications === true,
+                    includePromptedAsks: config.injectPromptedAsks === true,
+                  }) || ''
+                );
+              } catch {
+                return '';
+              }
+            },
+          }),
+        );
+      });
+    }
+  }
+
+  // 内置 progress-rules：默认开启（config.progressRules !== false），支持 true / false / 配置对象。
+  // 挂载前先做自动避让，避免与独立安装的 @local/dsh-progress-rules 双重注入。
+  const progressRulesConfig = resolveProgressRulesConfig(config.progressRules);
+  if (progressRulesConfig !== null) {
+    const mountProgressRules = (target) => {
+      try {
+        if (!shouldMountProgressRules(target, config.progressRules)) {
+          try {
+            ctx.logger?.info?.('[dsh-agy-bridge] standalone progress-rules detected, skipping built-in registration');
+          } catch {
+            /* 诊断信息失败不影响主流程 */
+          }
+          return;
+        }
+        registerProgressRules(target, progressRulesConfig);
+      } catch (err) {
+        logWarn(`progress rules registration failed: ${err?.message || err}`);
+      }
+    };
+    if (typeof ctx.inject === 'function') {
+      try {
+        ctx.inject(['systemPrompt'], mountProgressRules);
+      } catch {
+        mountProgressRules(ctx);
+      }
+    } else {
+      mountProgressRules(ctx);
+    }
+  }
+
+  return { store, serverReady };
+}

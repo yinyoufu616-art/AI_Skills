@@ -1,0 +1,228 @@
+# DSH-AGY-Bridge
+
+[先导片](https://www.bilibili.com/video/BV1efCBzbEqP) · [正式宣传片](https://www.bilibili.com/video/BV1ZfC9zCE2J)
+
+**让 Gemini 拿主意，让 DeepSeek 干粗活。两边都能发起。**
+
+把 **Google Antigravity（AGY）** 和 **DeepSeek Harness（DSH）** 接在一起。比如重构接口，只需在一个窗口交代任务。Gemini 定方案、做验收，DeepSeek 翻代码、改文件、跑测试。
+
+**能省什么？** 反复读源码、跑测试交给 DeepSeek，少耗 Gemini 额度（DeepSeek 另计费）。随手问答或改几行代码，留在原窗口更快。以下为脱敏实测证据包摘要，克隆仓库后无需 API Key、无需联网即可运行 `node evidence/verify.mjs` 一键复算：
+
+| 核心实测指标 | 数值 | 口径与边界（详见 [evidence/](evidence/README.md)） |
+| :--- | :--- | :--- |
+| **同口径字符漏斗** | **`158.3 : 1`** | 37 个匹配委派会话中 DSH 原始工作字符与实际回传字符比（`11,984,839 → 75,687`，减幅 `99.37%`；**字符比 / 聚合级**，暂缺逐会话 P50/P90 分布） |
+| **长周期日志对账** | **`1.281B / 171h`** | `v0.2.0` 起跨版本真实日志总规模，全周期与分桶对账差额为 `0`（`1,281,393,984` Token；AGY 按 `tEnd` 归桶，详见 [局限性说明](evidence/LIMITATIONS.md)） |
+| **DSH 负载占比** *(临时席位)* | **`89.1%`** | 171h 窗口内 DSH 记录 Token 占比（**工作负载分布，非费用节省率**）；待 [配对 A/B 基准](evidence/paired-ab/README.md) 跑满后替换为 `Controller Wakeups per Accepted Task` 降幅 |
+
+> **证据分级透明披露**：`3.3~4.7×` 续航倍数为 [D 级情景推演](#续航估算)（`103h` 为 `171h` 子集，不可叠加）；`91% / 86.7%` 仅为 ACP 冷暖启动单会话微基准；`433B`（Bytes）为确定性交接机制演示；旧版 `95,400 → 14,800` 模拟基线已物理隔离至 `evidence/synthetic/`。完整主张与失败样本见 [CLAIMS.json](evidence/CLAIMS.json) 与 [LIMITATIONS.md](evidence/LIMITATIONS.md)。
+
+[一键安装](#安装) · [第一次协作](#第一次协作) · [怎么用更省](#怎么用更省) · [插件设置](#插件设置) · [实测证据](evidence/README.md) · [手动安装](#手动安装) · [排障与卸载](#排障与卸载) · [English](README.en.md)
+
+熟悉 Agent 可直达以下章节
+
+[双向调用](#双向调用) · [权限与数据](#权限与数据) · [会话接续](#旧会话怎么接着用) · [工具与协议](#工具与协议) · [版本演进](#版本演进)
+
+## 安装
+
+打开 AGY 和 DSH，**任选一边把下面这句话丢给 AI**。想自己装，跳到[手动安装](#手动安装)。
+
+```text
+帮我按仓库里的“手动安装”指南装好这个双端桥，先检查环境、预览计划，保留默认权限和原有全局设置，装完告诉我怎么重启和自检。https://github.com/HaGemi-11233/dsh-agy-bridge
+```
+
+按提示确认后，**先重启 DSH，再重载 AGY 窗口**，开新会话试一下。
+
+> 桥在本机运行，两端仍可能把提示、代码和工具输出发送给各自的模型服务商。
+
+## 第一次协作
+
+选一个熟悉的小项目，先做只读检查。下面两条任选一条，直接发给对应端。
+
+**在 AGY 里试**
+
+> 请让 DSH 只读检查当前工作区，找出测试入口和一条最小测试命令，附上文件路径和依据。不要写文件或运行测试。你核对后告诉我，改一个接口应该先跑哪组测试。
+
+**在 DSH 里试**
+
+> 请先找出当前项目对外暴露的一个接口，再通过桥请 Gemini 评审改名会影响哪些调用方。只读分析，不改代码。最后把你能从源码验证的结论和仍需我决定的取舍分开列出。
+
+确认两端指向同一个项目，返回的文件确实存在，测试命令与项目配置一致。第一次允许写入时，明确可改的文件、验收命令和停止条件。多个任务同时修改同一仓库时，先用 `bridge_plan_chunks` 检查写入冲突和依赖顺序。
+## 怎么用更省
+
+在 AGY 派任务时顺手加上这句。
+
+> 你只定修改范围和验收标准，让 DSH 查代码、改文件并跑测试。只回传改动清单、测试结果和要我拍板的问题，失败时贴关键报错，完整日志留本机。
+
+- **同一件事接着聊**。尽量让执行端在原会话续做，别每轮重讲背景。
+- **自己对照算账**。拿同一需求单双端各跑一次，对比 AGY 消耗、DeepSeek 费用和返工次数。如果 AGY 是固定订阅，额度更耐用，月费照旧。
+
+## 双向调用
+
+两端保留各自的会话、工具和授权。
+
+| 从哪里开始 | 任务怎么走 |
+| --- | --- |
+| AGY → DSH（MCP） | Gemini 定兼容方案 → DeepSeek 改调用点、跑测试 → Gemini 验收 |
+| DSH → AGY（ACP 或 CLI） | DeepSeek 找出受影响的调用方 → Gemini 评审兼容风险 → DeepSeek 落实修改 |
+
+## 插件设置
+
+**想改设置，直接告诉 AI**，例如「以后按项目分组，保留自动刷新，关闭额度和用量查询，权限不动」。[查看设置清单、默认值和可选项](docs/settings.md)。
+
+面板默认按时间分组，自动刷新和额度统计均开启。手动修改时，在 AGY 打开 **CLI 会话 (DSH) → 插件设置**，改完点「保存」。
+
+## 权限与数据
+
+DSH 新会话默认 `workspace-write` 与 `ask`。AGY 钩子默认只预授权部分桥查询，其他操作遵循宿主策略。检查已有的全局放行规则，尤其是运行脚本前。默认规则路由，额外的模型分类需显式开启，可能发送任务片段和文件名并产生费用。详见[路由规则](docs/routing-rules.md)和[权限清单](docs/install-channels.md)。
+
+## 续航估算
+
+> **证据分级：D 级情景推演（非实测费用节省率）**。原始参数与复算逻辑见 [evidence/estimates/endurance-scenarios.json](evidence/estimates/endurance-scenarios.json)，其中 `103h` 样本为上方 `171h` 窗口的时间子集，不得相加。
+
+同一份 AGY 额度能支撑约 3.3～4.7 倍（约 3～5 倍）同类工作的估算，取决于能交给 DSH 多少工作，以及换回 AGY 后需要多少轮才能做完。
+
+为了比较不同输入、缓存和输出比例的任务，这里采用一组分析权重。它只用于本次估算，不代表供应商的计费公式。
+
+```text
+等效用量 = 未缓存输入 + 0.1 × 缓存读取 + 5 × 输出
+样本中 AGY 实际用量 A = 22.94 百万等效 Token
+样本中 DSH 承接用量 D = 105.65 百万等效 Token
+预计工作量倍数 = (A + D × k) / A
+```
+
+`k` 表示同一批 DSH 工作如果交回 AGY，预计要消耗 D 的多少比例。比如取 50%，相当于假设 AGY 只用一半等效用量就能完成这些任务。
+
+| 假设 k | 全部交给 AGY 时的估计用量（百万等效 Token） | 同一份 AGY 额度可支撑的工作量 |
+| --- | ---: | ---: |
+| 50% | 75.8 | 3.30 倍 |
+| 65% | 91.6 | 3.99 倍 |
+| 80% | 107.5 | 4.68 倍 |
+
+按上方展示值计算，末位取整。三行是同一样本的三种假设。想衡量自己的收益，可以选同一个提交、同一条需求和同一组验收测试，分别跑单端和双端，记录两边的用量、耗时与返工次数。
+
+<details>
+<summary>微基准与机制演示：ACP 热续接（-91% / -86.7%）与 433B 原文交接</summary>
+
+- **ACP 冷暖启动微基准**：单会话冷启动与热续接对比分别记录到 `24,250 → 2,162` Token（`-91%`）与 `17,688 → 2,356` Token（`-86.7%`）。仅反映单次续接的输入差值，不能直接推算整周费用，也不参与上表计算。
+- **确定性原文交接（`433B`）**：实测交接快照为 **433 Bytes**（`1ms` 本地生成，0 模型改写；单位为字节而非 Token），详见 [evidence/observed/handoff-433b/sample.json](evidence/observed/handoff-433b/sample.json)。
+- **离线一键复算**：在仓库根目录运行 `node evidence/verify.mjs`（零依赖、无需联网）可复算全部公开指标并查看透明 `[WARN]` 局限性与失败样本。
+
+</details>
+
+## 旧会话怎么接着用
+
+把旧会话 ID 贴到新对话里，再加一句话。
+
+> 这是 DSH 的会话 ID。先看我上次提了什么要求，再对照当前代码，告诉我哪些改完了、哪些还没验证。
+
+不知道 ID 时，先按项目和关键词找会话。想查失败原因，再指定出错的那一轮。对话中的图片和视频链接需要单独打开。
+
+<details>
+<summary>按轮引用、续读与索引同步</summary>
+
+1. **找对话**。`dsh_dialogue_library` 用 `list` 或 `search` 查 DSH、AGY 索引，默认只看当前工作区。翻页用 `cursor`。
+2. **读原话**。将结果的 `provider` 和 `sessionId` 原样交给 `dsh_quote_session`，选择 `view="dialogue"`。用 `fromTurn` 和 `toTurn` 限定轮次。正文在 `content` 中只返回一次。截断时按 `nextTurn` 续读，或按 `nextLine` 读取归档文件。
+3. **核实结果**。代码以当前工作区为准。需要某轮命令和输出时，用 `view="evidence"` 配合 `turn`。对话里的图片或视频链接需要另行打开，引用文字不会自动附上媒体文件。
+4. **索引缺失**。经授权调用 `dsh_dialogue_sync` 增量同步，拿到 `jobId` 后用 `dsh_dialogue_library` 的 `status` 查询。同步和查询分开，浏览侧栏不会启动全量重建。
+
+</details>
+
+## 手动安装
+
+**首次使用通常无需单独登录 CLI。** 同一系统账户下，AGY App、IDE 与 CLI [共享登录态](https://antigravity.google/docs/install/?tab=ide)。DSH 调用 AGY 需要 CLI 能读到有效凭据。若提示未登录，在同一账户的终端运行 `agy login`。安装器和 `doctor` 检查 CLI 版本，无法证明已登录。
+
+准备 Git、Node.js 20+、已安装的 DSH 和已登录的 Antigravity。使用 DSH 调用 AGY 时，确认终端能找到 `agy`。同一系统用户下安装，保留仓库目录，DSH 会链接到其中的插件。使用预构建面板，无需 `npm install`。
+
+```sh
+node --version
+agy --version
+git clone https://github.com/HaGemi-11233/dsh-agy-bridge.git
+cd dsh-agy-bridge
+node scripts/install.mjs --dry-run
+```
+
+检查预览中的 DSH profile、AGY 插件目录和权限。存在多个 profile 时，给预览和安装命令都追加 `--profile=实际名称`。确认路径正确后运行以下命令，按提示确认。
+
+```sh
+node scripts/install.mjs
+```
+
+**先重启 DSH，再重载 Antigravity 窗口并开新会话**。在仓库目录执行 `npm run doctor`，检查插件链接和本机握手。需要分别安装两端、核验发布包或审查权限时，见[安装渠道与授权](docs/install-channels.md)。
+
+## 排障与卸载
+
+| 现象 | 处理 |
+| --- | --- |
+| 一端看不到另一端 | 运行 `npm run doctor`，核对 profile 和两端版本。先启动 DSH，再重载 AGY 并新建会话。 |
+| 更新后仍像旧版 | 在原仓库更新源码后运行 `node scripts/install.mjs --dry-run` 比较已安装副本，确认后重新安装并重启两端。 |
+| 只看到部分历史 | 先核对来源、工作区授权和索引状态。`node scripts/sync-dialogue-library.mjs --check-capabilities` 可检查解码能力。`ZSTD_DECODER_UNAVAILABLE` 表示缺少解码器，恢复后再增量同步。 |
+| 回包少了零值或空数组 | 默认省略这些字段，排查时按需传 `verbose: true`。 |
+| 需要卸载 | 先预览 `node scripts/install.mjs --uninstall --dry-run`，确认后去掉 `--dry-run`。普通卸载保留全局配置。曾启用宽权限时，查阅[撤销范围](docs/install-channels.md)后再决定是否追加 `--restore-perms`。 |
+
+## 工具与协议
+
+<details>
+<summary>查看 23 个工具和长任务用法</summary>
+
+DSH 插件在本机 `127.0.0.1` 提供服务，AGY 插件通过 MCP 连接。反向调用由 DSH 通过 ACP 或 CLI 发起。ACP 可在满足目录、模型和轮次条件时复用会话，到达轮次上限后用原文片段交接。跨模型切换时不要假定旧缓存可直接复用。
+
+| 从哪里发起 | 要做什么 | 工具 |
+| --- | --- | --- |
+| DSH | 判断分工、校验并行计划 | `agy_route`、`bridge_plan_chunks` |
+| DSH | 派给 AGY、中途调整方向 | `agy_run`、`agy_steer` |
+| DSH | 查询、等待或取消后台任务 | `agy_status`、`agy_wait`、`agy_cancel` |
+| DSH | 查看连接、领取和回复提问或审批 | `agy_bridge_status`、`agy_bridge_inbox`、`agy_bridge_reply` |
+| AGY | 创建 DSH 会话、发送任务、取消当前轮 | `dsh_create_session`、`dsh_send_message`、`dsh_cancel_turn` |
+| AGY | 增量读取、等待、在侧栏浏览会话 | `dsh_context`、`dsh_wait`、`dsh_cli_sessions` |
+| AGY | 检索、按轮引用、同步索引 | `dsh_dialogue_library`、`dsh_quote_session`、`dsh_dialogue_sync` |
+| AGY | 通知、提问、请求审批 | `dsh_notify`、`dsh_ask`、`dsh_approve` |
+| AGY | 交给本机解释器执行已审查的脚本 | `dsh_exec` |
+
+**长任务**。用 `agy_run` 的 `async: true` 提交后保留 `jobId`。`waitStatus` 表示这次等待的结果，`taskStatus` 表示任务本身的状态。等待超时且任务仍在运行时，用原编号继续等，避免重复提交。反向派发可用 `dsh_wait` 的 `targets` 批量等待，或用 `waitMode: "turn_end"` 等一轮完成。读取新内容时给 `dsh_context` 传 `sinceSeq`。
+
+</details>
+
+## 版本演进
+
+<details>
+<summary>查看 v0.2.0 至 v0.3.0 的 12 个版本</summary>
+
+| 版本 | 对日常使用的影响 |
+| --- | --- |
+| v0.2.0–v0.2.1 | 双端互派首次公开，改进 Windows 打包，默认展示中文说明。 |
+| v0.2.2 | 增加中途转向、取消与停滞检测，补齐配额展示和跨平台发布检查。 |
+| v0.2.3 | 加入 IDE 宿主适配，扩展面板和 doctor 自检。 |
+| v0.2.4 | 精简工具定义和发现信息，减少每轮重复输入，整理回放界面。 |
+| v0.2.5 | 保存任务进度与验收摘要，支持批量等待和预算耗尽时交接。 |
+| v0.2.6 | 修正 AGY 的 PreToolUse 返回字段，兼容宿主校验。 |
+| v0.2.7 | 加入回合结束等待、增量去重、公开进度和安装漂移检查，收紧会话定位与授权。 |
+| v0.2.8 | 增加按轮引用与后台任务管理，区分等待结果和任务状态，支持按条件提前返回。 |
+| v0.2.9 | 修复 Node 20 下等待定时器可能提前退出的问题。 |
+| v0.2.99 | 双端对话库支持搜索与增量同步，默认省略冗余字段，引用正文只返回一份并提供续读位置。 |
+| v0.3.0 | 会话面板新增分组、自动刷新与额度统计偏好，支持恢复默认。 |
+
+[查看历次标签](https://github.com/HaGemi-11233/dsh-agy-bridge/tags) · [DSH 工具定义](dsh-plugin/lib/dsh-tools.mjs) · [AGY 工具定义](agy-plugin/bin/dsh-bridge-mcp.mjs)
+
+</details>
+
+<details>
+<summary>可选的三端开发版</summary>
+
+本仓库可独立使用。要试用 Codex，准备同级 `dsh-agy-codex` 源码、Node.js 22+ 和 Codex CLI。在双端仓库运行 `npm run upgrade:tri -- --dry-run`，确认备份和目标后用 `npm run upgrade:tri` 切换。避免同时加载两套桥。回滚时在三端目录运行 `node scripts/install.mjs --rollback-legacy`，Codex 客户端会保留。
+
+</details>
+
+<details>
+<summary>开发与验证</summary>
+
+运行 `npm test`、`npm run risk:scan` 和 `node scripts/pack-release.mjs --dry-run --skip-tests` 检查源码与打包清单。只在修改侧栏 UI 时需要 `npm ci` 和 `npm run build:ui`。协议细节见 [ACP 记录](docs/acp-protocol-notes.md)，协作目录见[工作区说明](docs/colab-workspace.md)。
+
+</details>
+
+致敬 [inkwite](https://github.com/INK-Q) 的 [agy-fast](https://github.com/INK-Q/agy-fast) 与 [agy-capsule](https://github.com/INK-Q/agy-capsule)。
+
+[MIT License](LICENSE) © 2026 HaGemi-11233
+
+[![CI](https://github.com/HaGemi-11233/dsh-agy-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/HaGemi-11233/dsh-agy-bridge/actions/workflows/ci.yml)
+[![MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[发布包](https://github.com/HaGemi-11233/dsh-agy-bridge/releases)
